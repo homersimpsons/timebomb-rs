@@ -23,6 +23,11 @@ const props = defineProps<{
   me: User
 }>()
 
+const now = ref(Date.now())
+setInterval(() => {
+  now.value = Date.now()
+}, 500)
+
 const myRow = computed(() => props.game.playerRows.find(row => row.userId === props.me.id)!)
 const otherRows = computed(() => props.game.playerRows.filter(row => row.userId !== props.me.id))
 const playingUserId = computed(() => props.game.timelineUsersId.at(-1))
@@ -31,6 +36,13 @@ const bombCount = computed(() => props.game.playerRows.filter(p => p.callsBomb).
 const defuseCount = computed(() => props.game.playerRows.map(p => p.callsDefuse ?? 0).reduce((acc, val) => acc + val, 0))
 const defuseFoundCount = computed(() => props.game.timelineCards.filter(card => card.tag === Card.Defuse.tag).length)
 const defuseRemainingCount = computed(() => props.game.playerRows.length - defuseFoundCount.value)
+const botProgress = computed(() => {
+  // @ts-expect-error TS2339 TypeScript incorrectly reports `microsSinceUnixEpoch` as non-existent
+  const scheduledAtUs = props.game.botScheduledAt?.value.microsSinceUnixEpoch
+  if (!scheduledAtUs) return 0
+  const scheduledAt = Number(scheduledAtUs / 1000n)
+  return Math.min(1, Math.max(0, (scheduledAt - now.value) / 60_000)) * 100
+})
 
 const showSensitiveInfo = ref(false)
 
@@ -238,11 +250,11 @@ const pickerSelected = ref<number | null>(null)
         <div class="flex justify-between items-center">
           <div class="flex items-center gap-2">
             <h2>Partie</h2>
-            <UButton
-              v-show="myTurn"
-              label="À vous de jouer"
-              loading
-              size="xs"
+            <UProgress
+              v-if="myTurn"
+              inverted
+              :model-value="botProgress"
+              style="min-width: 100px;"
             />
           </div>
           <div class="flex items-center gap-4">
