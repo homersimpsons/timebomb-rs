@@ -44,6 +44,10 @@ jobs:
         working-directory: ./server
         run: cargo clippy -- -D warnings
 
+      - name: "Server: test"
+        working-directory: ./server
+        run: cargo test
+
       - name: "SpacetimeDB: install cache"
         id: cache-spacetimedb
         uses: actions/cache@v6

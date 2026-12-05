@@ -1,4 +1,3 @@
-use core::panic;
 use std::{
     iter::{once, repeat, repeat_n, zip},
     time::Duration,
@@ -165,7 +164,7 @@ pub fn init(_ctx: &ReducerContext) {
 }
 
 #[spacetimedb::reducer(client_connected)]
-pub fn identity_connected(ctx: &ReducerContext) {
+pub fn identity_connected(ctx: &ReducerContext) -> Result<(), String> {
     let user = ctx.db.user().identity().find(ctx.sender());
     if let Some(user) = user {
         if let Some(mut game_live_player) = ctx.db.game_live_player().user_id().find(user.id) {
@@ -183,6 +182,7 @@ pub fn identity_connected(ctx: &ReducerContext) {
             name: random_name,
         });
     }
+    Ok(())
 }
 
 #[spacetimedb::reducer(client_disconnected)]
@@ -305,7 +305,7 @@ pub fn game_join(ctx: &ReducerContext, id: Option<GameLiveId>) -> Result<(), Str
 }
 
 #[spacetimedb::reducer]
-pub fn game_ready(ctx: &ReducerContext, ready: bool) {
+pub fn game_ready(ctx: &ReducerContext, ready: bool) -> Result<(), String> {
     let user = ctx
         .db
         .user()
@@ -319,12 +319,12 @@ pub fn game_ready(ctx: &ReducerContext, ready: bool) {
         .find(user.id)
         .expect("Game not found");
     if game_lobby.ready == ready {
-        return;
+        return Ok(());
     }
     game_lobby.ready = ready;
     if !game_lobby.ready {
         ctx.db.game_lobby().user_id().update(game_lobby);
-        return;
+        return Ok(());
     }
     let lobby_id = game_lobby.lobby_id;
     ctx.db.game_lobby().user_id().update(game_lobby);
@@ -336,14 +336,14 @@ pub fn game_ready(ctx: &ReducerContext, ready: bool) {
         .collect::<Box<_>>();
     let player_count = game_users.len();
     if player_count < GAME_MIN_PLAYER {
-        return;
+        return Ok(());
     }
     assert!(
         player_count <= GAME_MAX_PLAYER,
         "Player count exceeds maximum allowed"
     );
     if !game_users.iter().all(|g| g.ready) {
-        return; // Wait for every one to be ready to start the game
+        return Ok(()); // Wait for every one to be ready to start the game
     }
 
     let mut game = ctx.db.game_live().insert(GameLive {
@@ -393,6 +393,8 @@ pub fn game_ready(ctx: &ReducerContext, ready: bool) {
     });
     game.timeline_users_id.push(starting_player_id);
     ctx.db.game_live().id().update(game);
+
+    Ok(())
 }
 
 #[spacetimedb::reducer]
@@ -452,12 +454,16 @@ pub fn my_game_live(ctx: &ViewContext) -> Option<MyGameLive> {
 }
 
 #[spacetimedb::reducer]
-pub fn game_pick_card(ctx: &ReducerContext, pick_player_id: u32, card_idx: u8) {
+pub fn game_pick_card(
+    ctx: &ReducerContext,
+    pick_player_id: u32,
+    card_idx: u8,
+) -> Result<(), String> {
     let card_idx = card_idx as usize;
 
-    let (user, game_picker) = relove_user_game_live(ctx);
+    let (user, game_picker) = resolve_user_game_live(ctx);
     if pick_player_id == user.id {
-        panic!("Cannot pick your own card"); // TODO: error
+        return Err("Cannot pick your own card".into());
     }
     let game = ctx
         .db
@@ -466,7 +472,7 @@ pub fn game_pick_card(ctx: &ReducerContext, pick_player_id: u32, card_idx: u8) {
         .find(game_picker.game_id)
         .expect("Game not found");
     if game.timeline_users_id[game.timeline_users_id.len() - 1] != user.id {
-        panic!("Not your turn"); // TODO: error
+        return Err("Not your turn".into());
     }
 
     let game_players = ctx
@@ -477,6 +483,7 @@ pub fn game_pick_card(ctx: &ReducerContext, pick_player_id: u32, card_idx: u8) {
         .collect::<Box<_>>();
 
     game_pick_card_inner(ctx, game, game_players, pick_player_id, card_idx);
+    Ok(())
 }
 
 #[spacetimedb::reducer]
@@ -595,21 +602,21 @@ fn distribute_cards(
 
 #[spacetimedb::reducer]
 fn game_call_mood(ctx: &ReducerContext, mood: Option<Mood>) {
-    let (_user, mut player_game) = relove_user_game_live(ctx);
+    let (_user, mut player_game) = resolve_user_game_live(ctx);
     player_game.calls_mood = mood;
     ctx.db.game_live_player().user_id().update(player_game);
 }
 
 #[spacetimedb::reducer]
 fn game_call_defuse(ctx: &ReducerContext, defuse: u8) {
-    let (_user, mut player_game) = relove_user_game_live(ctx);
+    let (_user, mut player_game) = resolve_user_game_live(ctx);
     player_game.calls_defuse = defuse;
     ctx.db.game_live_player().user_id().update(player_game);
 }
 
 #[spacetimedb::reducer]
 fn game_call_bomb(ctx: &ReducerContext, bomb: bool) {
-    let (_user, mut player_game) = relove_user_game_live(ctx);
+    let (_user, mut player_game) = resolve_user_game_live(ctx);
     player_game.calls_bomb = bomb;
     ctx.db.game_live_player().user_id().update(player_game);
 }
@@ -646,7 +653,7 @@ fn process_game_finished(ctx: &ReducerContext, game: &GameLive, game_players: &[
         });
 }
 
-fn relove_user_game_live(ctx: &ReducerContext) -> (User, GameLivePlayer) {
+fn resolve_user_game_live(ctx: &ReducerContext) -> (User, GameLivePlayer) {
     let user = ctx
         .db
         .user()
@@ -670,4 +677,172 @@ pub fn game_done_cleaner(ctx: &ReducerContext, schedule: GameDoneCleanerSchedule
         .game_done_cleaner_schedule()
         .scheduled_id()
         .delete(schedule.scheduled_id);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use spacetimedb::ConnectionId;
+    use spacetimedb::test_utils::{TestAuth, TestContext};
+
+    fn identity(id: u128) -> Identity {
+        Identity::from_claims("test-issuer", &format!("alice{}", id))
+    }
+
+    fn auth(id: u128) -> TestAuth {
+        TestAuth::from_jwt_payload(
+            &format!("{{ \"iss\": \"test-issuer\", \"sub\": \"alice{}\" }}", id),
+            ConnectionId::from_u128(id),
+        )
+        .expect("valid claim")
+    }
+
+    #[test]
+    fn updates_user_name() {
+        let test = TestContext::new().expect("test database");
+        assert_eq!(test.with_reducer_tx(auth(1), identity_connected), Ok(()));
+        let ctx = test.view_context(auth(1));
+        let user_me_result = user_me(&ctx);
+        assert!(user_me_result.is_some());
+        assert!(user_me_result.unwrap().name.len() > 0);
+
+        let _user_update_result = test.with_reducer_tx(auth(1), |ctx| -> Result<(), ()> {
+            assert!(user_update(ctx, " space".into()).is_err());
+            assert!(user_update(ctx, "".into()).is_err());
+            assert!(user_update(ctx, "1234567890123456".into()).is_err());
+            assert!(user_update(ctx, "TestUser".into()).is_ok());
+
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn end_to_end() {
+        let test = TestContext::new().expect("test database");
+        assert_eq!(test.with_reducer_tx(auth(1), identity_connected), Ok(()));
+        let user_1 = test
+            .db
+            .user()
+            .identity()
+            .find(identity(1))
+            .expect("User 1 should be created by identity_connected");
+        assert_eq!(test.with_reducer_tx(auth(2), identity_connected), Ok(()));
+        let user_2 = test
+            .db
+            .user()
+            .identity()
+            .find(identity(2))
+            .expect("User 2 should be created by identity_connected");
+
+        assert_eq!(
+            test.with_reducer_tx(auth(1), |ctx| game_join(ctx, None)),
+            Ok(())
+        );
+        let lobby_1 = test
+            .db
+            .game_lobby()
+            .user_id()
+            .find(user_1.id)
+            .expect("lobby entry for user 1 should exist after game_join");
+
+        assert_eq!(
+            test.with_reducer_tx(auth(2), |ctx| game_join(ctx, Some(lobby_1.lobby_id))),
+            Ok(())
+        );
+        let _ = test
+            .db
+            .game_lobby()
+            .user_id()
+            .find(user_2.id)
+            .expect("lobby entry for user 2 should exist after game_join");
+
+        assert_eq!(
+            test.with_reducer_tx(auth(1), |ctx| game_ready(ctx, true)),
+            Ok(())
+        );
+        assert_eq!(
+            test.with_reducer_tx(auth(2), |ctx| game_ready(ctx, true)),
+            Ok(())
+        );
+        assert!(test.db.game_lobby().user_id().find(user_1.id).is_none());
+        assert!(test.db.game_lobby().user_id().find(user_2.id).is_none());
+        let gp1 = test
+            .db
+            .game_live_player()
+            .user_id()
+            .find(user_1.id)
+            .expect("live player entry for user 1 should exist after game_ready");
+        let gp2 = test
+            .db
+            .game_live_player()
+            .user_id()
+            .find(user_2.id)
+            .expect("live player entry for user 2 should exist after game_ready");
+        assert!(gp1.game_id == gp2.game_id);
+        while let Some(game) = test.db.game_live().id().find(gp1.game_id) {
+            let current_player = game
+                .timeline_users_id
+                .last()
+                .expect("timeline should have at least one user");
+            if *current_player == gp1.user_id {
+                test.with_reducer_tx(auth(1), |ctx| game_pick_card(ctx, gp2.user_id, 0))
+                    .expect("game play should succeed");
+            } else {
+                test.with_reducer_tx(auth(2), |ctx| game_pick_card(ctx, gp1.user_id, 0))
+                    .expect("game play should succeed");
+            }
+        }
+
+        assert!(
+            test.db
+                .game_live_player()
+                .user_id()
+                .find(user_1.id)
+                .is_none()
+        );
+        assert!(
+            test.db
+                .game_live_player()
+                .user_id()
+                .find(user_2.id)
+                .is_none()
+        );
+        assert_eq!(test.db.game_done().count(), 1);
+    }
+
+    #[test]
+    fn fails_to_join_full_lobby() {
+        let test = TestContext::new().expect("test database");
+        assert_eq!(test.with_reducer_tx(auth(1), identity_connected), Ok(()));
+        let user_1 = test
+            .db
+            .user()
+            .identity()
+            .find(identity(1))
+            .expect("User 1 should be created by identity_connected");
+        assert_eq!(
+            test.with_reducer_tx(auth(1), |ctx| game_join(ctx, None)),
+            Ok(())
+        );
+        let lobby_1 = test
+            .db
+            .game_lobby()
+            .user_id()
+            .find(user_1.id)
+            .expect("lobby entry for user 1 should exist after game_join");
+
+        for id in 2..=8 {
+            assert_eq!(test.with_reducer_tx(auth(id), identity_connected), Ok(()));
+            assert_eq!(
+                test.with_reducer_tx(auth(id), |ctx| game_join(ctx, Some(lobby_1.lobby_id))),
+                Ok(())
+            );
+        }
+
+        assert_eq!(test.with_reducer_tx(auth(19), identity_connected), Ok(()));
+        assert_eq!(
+            test.with_reducer_tx(auth(19), |ctx| game_join(ctx, Some(lobby_1.lobby_id))),
+            Err("Lobby is full".into())
+        );
+    }
 }
