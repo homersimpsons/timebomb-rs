@@ -71,6 +71,16 @@ pub struct User {
     name: String,
 }
 
+#[spacetimedb::table(accessor = user_cleaner_schedule, scheduled(user_cleaner))]
+pub struct UserCleanerSchedule {
+    #[primary_key]
+    #[auto_inc]
+    scheduled_id: u64,
+    scheduled_at: ScheduleAt,
+    #[unique]
+    player_id: PlayerId,
+}
+
 #[spacetimedb::table(accessor = game_lobby, public)]
 pub struct GameLobby {
     #[primary_key]
@@ -172,6 +182,7 @@ pub fn identity_connected(ctx: &ReducerContext) {
             game_live_player.connected = true;
             ctx.db.game_live_player().user_id().update(game_live_player);
         }
+        ctx.db.user_cleaner_schedule().player_id().delete(user.id);
     } else {
         let random_name = USER_NAMES
             .choose(&mut ctx.rng())
@@ -196,6 +207,11 @@ pub fn identity_disconnected(ctx: &ReducerContext) {
             game_live_player.connected = false;
             ctx.db.game_live_player().user_id().update(game_live_player);
         }
+        ctx.db.user_cleaner_schedule().insert(UserCleanerSchedule {
+            scheduled_id: 0,
+            scheduled_at: ScheduleAt::Time(ctx.timestamp + Duration::from_secs(15)),
+            player_id: user.id,
+        });
     }
 }
 
@@ -233,6 +249,11 @@ pub fn user_update(ctx: &ReducerContext, name: String) -> Result<(), String> {
 #[spacetimedb::view(accessor = me, public)]
 fn user_me(ctx: &ViewContext) -> Option<User> {
     ctx.db.user().identity().find(ctx.sender())
+}
+
+#[spacetimedb::reducer]
+fn user_cleaner(ctx: &ReducerContext, cleaner: UserCleanerSchedule) {
+    ctx.db.user().id().delete(cleaner.player_id);
 }
 
 #[spacetimedb::reducer]
