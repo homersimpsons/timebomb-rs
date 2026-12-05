@@ -11,3 +11,7 @@ crate-type = ["cdylib"]
 [dependencies]
 spacetimedb = "2.16.*"
 log = "0.4"
+
+[dev-dependencies]
+spacetimedb = { version = "2.12.0", features = ["test-utils"] }
+icu_calendar = ">=2.1, <2.2"
