@@ -24,7 +24,7 @@ const props = defineProps<{
 }>()
 
 const now = ref(Date.now())
-setInterval(() => {
+const nowInterval = globalThis.setInterval(() => {
   now.value = Date.now()
 }, 500)
 
@@ -93,9 +93,8 @@ const gameCallDefuseHandler = (defuse: number) => gameCallDefuse({ defuse: defus
 
 const gameCallBomb = useReducer(reducers.gameCallBomb)
 const gameCallBombHandler = (bomb: boolean) => gameCallBomb({ bomb })
-
-const timeline = computed<TimelineItem[]>(() => {
-  const timelineItems: TimelineItem[] = []
+const timeline = computed<(TimelineItem & { description: string, card?: DeepReadonly<Card> })[]>(() => {
+  const timelineItems = []
   const userIdToNameMap = Object.fromEntries(props.game.playerRows.map(p => [p.userId, p.userName]))
   for (const [idx, card] of props.game.timelineCards.entries()) {
     const picker = userIdToNameMap[props.game.timelineUsersId[idx]!]
@@ -106,6 +105,7 @@ const timeline = computed<TimelineItem[]>(() => {
       [Card.Bomb.tag]: 'la bombe'
     }[card.tag]
     timelineItems.push({
+      card,
       description: `${picker} a pioché ${cardLabel} chez ${picked}`,
       icon: {
         [Card.Secure.tag]: 'i-lucide-shield',
@@ -118,7 +118,7 @@ const timeline = computed<TimelineItem[]>(() => {
   const playing = userIdToNameMap[props.game.timelineUsersId.at(-1)!]
   timelineItems.push({
     description: `${playing} choisi une carte`,
-    icon: 'i-lucide-shield-question-mark' // TODO? loading icon
+    icon: 'i-lucide-hand'
   })
 
   return timelineItems
@@ -130,9 +130,50 @@ const gamePickCardHandler = async (pickPlayerId: number, cardIdx: number) => {
   pickerSelected.value = null
 }
 const pickerSelected = ref<number | null>(null)
+
+const timelinePicked = ref<{ description: string, card: DeepReadonly<Card> } | null>(null)
+let pickedCardTimeout: ReturnType<typeof setTimeout> | undefined
+watch(timeline, (newTimeline, oldTimeline) => {
+  if (newTimeline.length <= oldTimeline.length) return
+  const last = newTimeline.at(-2)
+  if (!last?.card) throw new Error('Invalid timeline item')
+
+  clearTimeout(pickedCardTimeout)
+  timelinePicked.value = { description: last.description, card: last.card }
+  pickedCardTimeout = globalThis.setTimeout(() => {
+    timelinePicked.value = null
+  }, 3000)
+})
+
+onUnmounted(() => {
+  clearInterval(nowInterval)
+  clearTimeout(pickedCardTimeout)
+})
 </script>
 
 <template>
+  <Transition
+    enter-active-class="transition-opacity duration-300 ease-out"
+    leave-active-class="transition-opacity duration-500 ease-in"
+    enter-from-class="opacity-0"
+    leave-to-class="opacity-0"
+  >
+    <div
+      v-if="timelinePicked"
+      class="fixed inset-0 z-50 flex items-center justify-center pointer-events-none"
+    >
+      <div class="bg-default/90 border border-default rounded-xl p-4 shadow-xl text-center backdrop-blur-sm">
+        <img
+          :src="cardImages[timelinePicked.card.tag]!.src"
+          :alt="cardImages[timelinePicked.card.tag]!.alt"
+          class="w-40 mx-auto"
+        >
+        <p class="mt-2 text-sm font-medium">
+          {{ timelinePicked.description }}
+        </p>
+      </div>
+    </div>
+  </Transition>
   <UContainer class="pt-2 grid grid-cols-1 gap-2 md:grid-cols-2">
     <UCard>
       <template #header>
